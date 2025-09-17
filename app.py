@@ -11,9 +11,11 @@ CellPos = Tuple[int, int]
 
 
 class CellCanvas(tk.Canvas):
-    def __init__(self, master, size=54, **kwargs):
+    def __init__(self, master, row: int, col: int, size=54, **kwargs):
         super().__init__(master, width=size, height=size, highlightthickness=0, **kwargs)
         self.size = size
+        self.row = row
+        self.col = col
         self.value = 0
         self.given = False
         self.notes: Set[int] = set()
@@ -28,6 +30,7 @@ class CellCanvas(tk.Canvas):
         self.fg_user = "#0a4d1a"
         self.fg_conflict = "#b00020"
         self.note_color = "#666666"
+        self.grid_line = "#cbd5e1"
         self.font_main = ("Helvetica", int(size * 0.42), "bold")
         self.font_note = ("Helvetica", int(size * 0.16))
         self.bind("<Configure>", lambda e: self.redraw())
@@ -73,6 +76,20 @@ class CellCanvas(tk.Canvas):
                 if n in self.notes:
                     self.create_text(x, y, text=str(n), fill=self.note_color, font=self.font_note)
 
+        # Draw thin grid lines (top and left to avoid double thickness)
+        # outer right/bottom edges are drawn only for last row/col
+        gl = self.grid_line
+        # top line
+        self.create_line(0, 0, size, 0, fill=gl, width=1)
+        # left line
+        self.create_line(0, 0, 0, size, fill=gl, width=1)
+        # bottom border for last row
+        if self.row == 8:
+            self.create_line(0, size - 1, size, size - 1, fill=gl, width=1)
+        # right border for last column
+        if self.col == 8:
+            self.create_line(size - 1, 0, size - 1, size, fill=gl, width=1)
+
 
 class SudokuApp(tk.Tk):
     def __init__(self):
@@ -115,19 +132,31 @@ class SudokuApp(tk.Tk):
         board_frame.grid(row=1, column=0)
         self.cells: Dict[CellPos, CellCanvas] = {}
 
-        # Create 9x9 grid of cells
+        # Build a grid with separator rows/cols for thick 3x3 borders
+        sep_color = "#334155"  # dark slate
+        sep_thick = 3
+
+        # Horizontal separators (after row 2 and 5)
+        for sep_row in (3, 7):
+            f = tk.Frame(board_frame, bg=sep_color, height=sep_thick)
+            f.grid(row=sep_row, column=0, columnspan=11, sticky="nsew")
+            board_frame.grid_rowconfigure(sep_row, minsize=sep_thick)
+
+        # Vertical separators (after col 2 and 5)
+        for sep_col in (3, 7):
+            f = tk.Frame(board_frame, bg=sep_color, width=sep_thick)
+            f.grid(row=0, column=sep_col, rowspan=11, sticky="nsew")
+            board_frame.grid_columnconfigure(sep_col, minsize=sep_thick)
+
+        # Create 9x9 cells placed around separators
         for r in range(9):
             for c in range(9):
-                cell = CellCanvas(board_frame, size=54)
-                cell.grid(row=r, column=c, padx=(0 if c % 3 else 2), pady=(0 if r % 3 else 2))
+                rr = r + (1 if r >= 3 else 0) + (1 if r >= 6 else 0)
+                cc = c + (1 if c >= 3 else 0) + (1 if c >= 6 else 0)
+                cell = CellCanvas(board_frame, row=r, col=c, size=54)
+                cell.grid(row=rr, column=cc)
                 cell.bind("<Button-1>", lambda e, pos=(r, c): self.on_cell_click(pos))
                 self.cells[(r, c)] = cell
-
-        # Thick 3x3 borders by using padding frames around boxes
-        for i in range(10):
-            if i % 3 == 0:
-                board_frame.grid_rowconfigure(i, minsize=2)
-                board_frame.grid_columnconfigure(i, minsize=2)
 
         # Controls
         controls = ttk.Frame(wrapper)
@@ -306,4 +335,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
