@@ -4,7 +4,7 @@ import tkinter as tk
 from tkinter import ttk, messagebox
 from typing import Dict, Optional, Set, Tuple
 
-from sudoku.engine import Puzzle, generate_puzzle, copy_board, is_conflict
+from sudoku.engine import Puzzle, generate_puzzle, copy_board
 
 
 CellPos = Tuple[int, int]
@@ -27,8 +27,9 @@ class CellCanvas(tk.Canvas):
         self.bg_peer = "#e9f3ff"
         self.bg_conflict = "#ffd6d6"
         self.fg_given = "#1a1a1a"
-        self.fg_user = "#0a4d1a"
-        self.fg_conflict = "#b00020"
+        self.fg_user = "#16a34a"  # brighter green
+        self.fg_pending = "#2563eb"  # blue for unchecked entries
+        self.fg_conflict = "#dc2626"  # vivid red
         self.note_color = "#666666"
         self.grid_line = "#cbd5e1"
         self.font_main = ("Helvetica", int(size * 0.42), "bold")
@@ -41,10 +42,11 @@ class CellCanvas(tk.Canvas):
         self.notes = set(notes or set())
         self.redraw()
 
-    def set_flags(self, selected: bool, peer: bool, conflict: bool):
+    def set_flags(self, selected: bool, peer: bool, conflict: bool, pending: bool = False):
         self.selected = selected
         self.peer = peer
         self.conflict = conflict
+        self.pending_mode = pending
         self.redraw()
 
     def redraw(self):
@@ -61,9 +63,14 @@ class CellCanvas(tk.Canvas):
         self.create_rectangle(0, 0, size, size, fill=bg, outline=bg)
 
         if self.value:
-            color = self.fg_given if self.given and not self.conflict else self.fg_user
             if self.conflict:
                 color = self.fg_conflict
+            elif self.given:
+                color = self.fg_given
+            elif getattr(self, "pending_mode", False):
+                color = self.fg_pending
+            else:
+                color = self.fg_user
             self.create_text(size // 2, size // 2, text=str(self.value), fill=color, font=self.font_main)
         elif self.notes:
             # Draw pencil marks in 3x3 grid
@@ -104,10 +111,15 @@ class SudokuApp(tk.Tk):
         self.notes: Dict[CellPos, Set[int]] = {}
         self.selected: Optional[CellPos] = None
         self.notes_mode = tk.BooleanVar(value=False)
+        self.auto_check = tk.BooleanVar(value=True)
         self.difficulty = tk.StringVar(value="Medium")
         self.start_time = time.time()
         self.timer_running = False
         self.undo_stack = []  # list of (pos, prev_value, prev_notes, new_value, new_notes)
+
+        # Stats
+        self.stats_moves = 0
+        self.stats_hints = 0
 
         self._build_ui()
         self.new_game()
@@ -126,6 +138,11 @@ class SudokuApp(tk.Tk):
         ttk.Button(top, text="New Game", command=self.new_game).grid(row=0, column=2, padx=(10, 0))
         self.timer_label = ttk.Label(top, text="00:00")
         self.timer_label.grid(row=0, column=3, padx=(12, 0))
+        # Stats area (moves, hints)
+        self.moves_label = ttk.Label(top, text="Moves: 0")
+        self.moves_label.grid(row=0, column=4, padx=(12, 0))
+        self.hints_label = ttk.Label(top, text="Hints: 0")
+        self.hints_label.grid(row=0, column=5, padx=(8, 0))
 
         # Board
         board_frame = ttk.Frame(wrapper)
@@ -174,7 +191,9 @@ class SudokuApp(tk.Tk):
         ttk.Button(ops_frame, text="Erase", width=6, command=self.erase_cell).grid(row=0, column=0, padx=3)
         ttk.Button(ops_frame, text="Hint", width=6, command=self.hint).grid(row=0, column=1, padx=3)
         ttk.Button(ops_frame, text="Undo", width=6, command=self.undo).grid(row=0, column=2, padx=3)
-        ttk.Checkbutton(ops_frame, text="Notes", variable=self.notes_mode).grid(row=0, column=3, padx=6)
+        ttk.Button(ops_frame, text="Check", width=6, command=self.check_mistakes).grid(row=0, column=3, padx=3)
+        ttk.Checkbutton(ops_frame, text="Notes", variable=self.notes_mode).grid(row=0, column=4, padx=6)
+        ttk.Checkbutton(ops_frame, text="Auto-Check", variable=self.auto_check, command=self.refresh_board).grid(row=0, column=5, padx=6)
 
         # Key bindings
         self.bind_all("<Key>", self.on_key)
@@ -191,10 +210,13 @@ class SudokuApp(tk.Tk):
         self.notes.clear()
         self.selected = None
         self.undo_stack.clear()
+        self.stats_moves = 0
+        self.stats_hints = 0
         self.start_time = time.time()
         if not self.timer_running:
             self.timer_running = True
             self.after(1000, self.update_timer)
+        self.update_stats_labels()
         self.refresh_board()
 
     def update_timer(self):
@@ -248,6 +270,10 @@ class SudokuApp(tk.Tk):
             new_notes = set()
 
         self.undo_stack.append(((r, c), prev_value, prev_notes, new_value, new_notes))
+        # Update stats for value moves and mistakes
+        if not self.notes_mode.get() and prev_value != new_value:
+            self.stats_moves += 1
+            self.update_stats_labels()
         self.refresh_board()
         self.check_complete()
 
@@ -278,7 +304,25 @@ class SudokuApp(tk.Tk):
     def hint(self):
         if not self.puzzle:
             return
-        # Find first empty or incorrect cell and fill from solution
+        # Prefer the currently selected, editable cell
+        if self.selected is not None:
+            r, c = self.selected
+            if not self.given[r][c]:
+                val = self.grid_values[r][c]
+                sol = self.puzzle.solution[r][c]
+                if val != sol:
+                    prev_value = val
+                    prev_notes = set(self.notes.get((r, c), set()))
+                    self.grid_values[r][c] = sol
+                    self.notes.pop((r, c), None)
+                    self.undo_stack.append(((r, c), prev_value, prev_notes, sol, set()))
+                    self.stats_hints += 1
+                    self.stats_moves += 1  # count hint as a move
+                    self.update_stats_labels()
+                    self.refresh_board()
+                    self.check_complete()
+                    return
+        # Fallback: Find first empty or incorrect cell and fill from solution
         for r in range(9):
             for c in range(9):
                 if self.given[r][c]:
@@ -291,6 +335,9 @@ class SudokuApp(tk.Tk):
                     self.grid_values[r][c] = sol
                     self.notes.pop((r, c), None)
                     self.undo_stack.append(((r, c), prev_value, prev_notes, sol, set()))
+                    self.stats_hints += 1
+                    self.stats_moves += 1  # count hint as a move
+                    self.update_stats_labels()
                     self.selected = (r, c)
                     self.refresh_board()
                     self.check_complete()
@@ -313,7 +360,10 @@ class SudokuApp(tk.Tk):
         for r in range(9):
             for c in range(9):
                 val = self.grid_values[r][c]
-                conflict = is_conflict(self.grid_values, r, c, val)
+                conflict = False
+                if self.auto_check.get() and self.puzzle and val != 0:
+                    # Only flag conflicts if value contradicts the solution
+                    conflict = (val != self.puzzle.solution[r][c])
                 selected = sel == (r, c)
                 peer = False
                 if sel is not None and not selected:
@@ -322,7 +372,27 @@ class SudokuApp(tk.Tk):
                         peer = True
                 cell = self.cells[(r, c)]
                 cell.set_state(value=val, given=self.given[r][c], notes=self.notes.get((r, c)))
-                cell.set_flags(selected=selected, peer=peer, conflict=conflict)
+                pending = (not self.auto_check.get()) and (not self.given[r][c]) and (val != 0)
+                cell.set_flags(selected=selected, peer=peer, conflict=conflict, pending=pending)
+
+    def count_mistakes(self) -> int:
+        if not self.puzzle:
+            return 0
+        mistakes = 0
+        for r in range(9):
+            for c in range(9):
+                val = self.grid_values[r][c]
+                if val != 0 and not self.given[r][c] and val != self.puzzle.solution[r][c]:
+                    mistakes += 1
+        return mistakes
+
+    def check_mistakes(self):
+        m = self.count_mistakes()
+        messagebox.showinfo("Check", f"Current mistakes: {m}")
+
+    def update_stats_labels(self):
+        self.moves_label.config(text=f"Moves: {self.stats_moves}")
+        self.hints_label.config(text=f"Hints: {self.stats_hints}")
 
 
 def main():
